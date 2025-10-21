@@ -22,42 +22,61 @@ def kuramoto(traces, dt=0.1, smoothing=0.0, peakrange=[0.1, 0.2]):
     :return: Timeseries of Kuramoto order paramter 
     :rtype: numpy.ndarray
     """
-    phases = []
-    nTraces = len(traces)
-    for n in range(nTraces):
-        tList = np.dot(range(len(traces[n])), dt / 1000)
-        a = traces[n]
-
-        # find peaks
-        if smoothing > 0:
-            a = scipy.ndimage.filters.gaussian_filter(traces[n], smoothing)  # smooth data
-        maximalist = scipy.signal.find_peaks_cwt(a, np.arange(peakrange[0], peakrange[1]))
-        maximalist = np.append(maximalist, len(traces[n]) - 1).astype(int)
-
-        if len(maximalist) > 1:
-            phases.append([])
-            lastMax = 0
-            for m in maximalist:
-                for t in range(lastMax, m):
-                    # compute instantaneous phase
-                    phi = 2 * np.pi * float(t - lastMax) / float(m - lastMax)
-                    phases[n].append(phi)
-                lastMax = m
-            phases[n].append(2 * np.pi)
-        else:
-            logging.warning("Kuramoto: No peaks found, returning 0.")
-            return 0
-
-    # determine kuramoto order paramter
-    kuramoto = []
-    for t in range(len(tList)):
-        R = 1j * 0
-        for n in range(nTraces):
-            R += np.exp(1j * phases[n][t])
-        R /= nTraces
-        kuramoto.append(np.absolute(R))
-
-    return kuramoto
+    # Ensure traces is 2D (N_nodes x N_time)
+    if traces.ndim == 1:
+        traces = traces.reshape(1, -1)
+    
+    N_nodes, N_time = traces.shape
+    
+    # Apply smoothing if specified
+    if smoothing > 0:
+        from scipy.ndimage import gaussian_filter1d
+        traces = gaussian_filter1d(traces, sigma=smoothing, axis=1)
+    
+    # Convert peakrange from time units to sample units
+    widths = np.arange(peakrange[0] / dt, peakrange[1] / dt)
+    
+    # Initialize phase array
+    phases = np.zeros((N_nodes, N_time))
+    
+    # Extract phases for each trace
+    for i in range(N_nodes):
+        # Find peaks using continuous wavelet transform
+        peaks = scipy.signal.find_peaks_cwt(traces[i], widths)
+        
+        if len(peaks) < 2:
+            # If too few peaks, set phase to 0
+            phases[i] = 0
+            continue
+        
+        # Convert peak indices to phases
+        peak_times = peaks * dt
+        peak_phases = np.arange(len(peaks)) * 2 * np.pi
+        
+        # Interpolate phases for all time points
+        time_array = np.arange(N_time) * dt
+        
+        # Extend the first and last phases to cover the entire time series
+        if peak_times[0] > 0:
+            peak_times = np.concatenate(([0], peak_times))
+            peak_phases = np.concatenate(([peak_phases[0] - 2*np.pi], peak_phases))
+        
+        if peak_times[-1] < time_array[-1]:
+            peak_times = np.concatenate((peak_times, [time_array[-1]]))
+            peak_phases = np.concatenate((peak_phases, [peak_phases[-1] + 2*np.pi]))
+        
+        # Interpolate to get phase at each time point
+        phases[i] = np.interp(time_array, peak_times, peak_phases)
+    
+    # Calculate Kuramoto order parameter
+    kuramoto_r = np.zeros(N_time)
+    
+    for t in range(N_time):
+        # Calculate complex order parameter
+        complex_sum = np.sum(np.exp(1j * phases[:, t]))
+        kuramoto_r[t] = np.abs(complex_sum) / N_nodes
+    
+    return kuramoto_r
 
 
 def matrix_correlation(M1, M2):
